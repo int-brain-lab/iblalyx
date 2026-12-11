@@ -1,0 +1,92 @@
+"""Import Django then create a DataNotice for the spike times shifted by missing probe sync edges.
+
+In 69 Neuropixels recordings made with SpikeGLX < 20221012, the probe sync file misses its first edges, and the spike
+times are shifted against behaviour by k × 0.5 s. The 67 insertions with an Alyx record have corrected probe sync and
+spike times in revision `REVISION` (releases/2026_Q4_IBL_et_al_probe_sync_lag.py). This notice is linked to the
+datasets that the revision supersedes: every earlier revision of the probe sync and of the spike times.
+
+The notice is matched by name so this script may be re-run.
+"""
+import django
+from django.db import transaction
+from django.db.models import Q
+from pathlib import Path
+from textwrap import dedent
+
+import pandas as pd
+
+django.setup()
+
+from data.models import DataNotice, Dataset  # noqa: E402
+
+COMMIT = False  # Set to True to create the notice; otherwise only print what would be done
+REVISION = '2026-12-14'
+FILE_PIDS = Path(__file__).parents[2].joinpath('releases', '2026_Q4_IBL_et_al_probe_sync_lag_pids.csv')
+
+DESCRIPTION = f"""\
+    ### The issue
+    SpikeGLX records a 1 Hz square wave on both the nidq (behaviour) and the probe streams. The spike times are
+    synchronised to behaviour by pairing the sync edges of the two streams, starting from the first one. In these
+    recordings the probe file misses its first sync edges, so every pair is off by *k* edges and **every spike time
+    is shifted against behaviour by a whole multiple of 0.5 s** (from -3 s to +0.5 s in the Brain Wide Map, up to
+    -105 s elsewhere). Behaviour and video data are correct. The sync QC passes because the edges still pair
+    regularly. The shift was confirmed against the wheel on every recording where it could be tested.
+
+    This affects any analysis that aligns spikes to task events: PSTHs, and decoding or encoding of stimulus, choice,
+    movement and feedback. It affected 17 of the 590 Neuropixels 3B insertions of the Brain Wide Map: 13 from one
+    UCLA rig recorded between 15 August and 20 October 2023 (SpikeGLX 20201103 on base station firmware 2.0.169 and
+    connect-card firmware 3.2.186), and 4 sporadic cases.
+
+    ### The fix
+    The probe sync (`*.sync.npy`, `*.timestamps.npy`) and the spike times (`spikes.times`) were re-extracted by pairing
+    the edges from the last one, and registered as the new default revision `{REVISION}`. Load the default revision,
+    or `revision='{REVISION}'`, to get the corrected spike times. No re-sorting is needed: the other spike sorting
+    datasets are unchanged.
+
+    **The Brain Wide Map loader (`brainwidemap.bwm_loading`) loads the spike sorting with `revision='2024-05-06'`,
+    and so returns the shifted spike times for these insertions.**
+"""
+
+
+def find_datasets(df_pids):
+    """Return (dataset pk, session pk) of the probe sync and spike times of the insertions in revisions before
+    `REVISION`."""
+    q = Q()
+    for rec in df_pids.itertuples():
+        q |= Q(session=rec.eid, collection__regex=rf'^alf/{rec.pname}(/[^/]+)?$', name='spikes.times.npy')
+        q |= Q(session=rec.eid, collection=f'raw_ephys_data/{rec.pname}', name__regex=r'\.(sync|timestamps)\.npy$')
+    qs = Dataset._base_manager.filter(q).exclude(revision__name__gte=REVISION)
+    return list(qs.values_list('pk', 'session'))
+
+
+def create_notice(df_pids, **kwargs):
+    """Create or update a notice by name and link the superseded datasets of the insertions.
+
+    Existing links are ignored so the script may simply be re-run.
+    """
+    rows = find_datasets(df_pids)
+    linked = {str(session) for _, session in rows}
+    for eid in set(df_pids['eid']) - linked:
+        print(f'session {eid} has no datasets to link')
+    dates = pd.to_datetime(df_pids.loc[df_pids['eid'].isin(linked), 'date']).dt.date.sort_values()
+    kwargs.setdefault('affected_date_start', dates.iloc[0] if len(dates) else None)
+    kwargs.setdefault('affected_date_end', dates.iloc[-1] if len(dates) else None)
+    print(f'{kwargs["name"]!r}: {len(linked)} sessions, {len(rows)} datasets, '
+          f'{kwargs["affected_date_start"]} - {kwargs["affected_date_end"]}')
+    if not COMMIT:
+        return
+    with transaction.atomic():
+        notice, _ = DataNotice.objects.update_or_create(name=kwargs['name'], defaults=kwargs)
+        Link = DataNotice.datasets.through
+        links = [Link(datanotice_id=notice.pk, dataset_id=pk) for pk, _ in rows]
+        Link.objects.bulk_create(links, ignore_conflicts=True)
+    return notice
+
+
+create_notice(
+    pd.read_csv(FILE_PIDS),
+    name='Spike times shifted by missing probe sync edges',
+    importance=DataNotice.IMPORTANCE.CRITICAL,
+    description=dedent(DESCRIPTION),
+    version_affected='SpikeGLX < 20221012',
+)
