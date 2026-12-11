@@ -67,7 +67,10 @@ pids = [
     'fe2d6fc9-b0c4-4256-b427-9c06950da925',
 ]
 
-# revision names are dates (YYYY-MM-DD), so they compare in chronological order
+# Each insertion has several revisions of its region files: the 2024 release (still public, no
+# longer default) and one per later realignment. Only the default one is the current alignment, and
+# its revision date differs per insertion, so we keep default datasets from this date onwards. Revision
+# names are dates (YYYY-MM-DD), so they compare in chronological order.
 MIN_REVISION = '2025-11-01'
 
 dtypes = [
