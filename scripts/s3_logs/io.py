@@ -6,12 +6,15 @@ from io import BytesIO, StringIO
 from typing import Optional
 from itertools import filterfalse
 from tempfile import TemporaryDirectory, gettempdir
+from concurrent.futures import ThreadPoolExecutor
 from ipaddress import ip_address
 import pickle
+from bisect import bisect_right
 
 from tqdm import tqdm
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 from one.remote import aws
 from one.webclient import AlyxClient
 from one.util import validate_date_range
@@ -24,8 +27,17 @@ COL_NAMES = [
     'TLS_version', 'Access_Point_ARN', 'ACL_Required'
 ]
 N_FIELDS = len(COL_NAMES)
+"""list of str: log columns parsed but not stored in the consolidated tables.
+
+Host_Id (the x-amz-id-2 request ID, only useful in an AWS support ticket about a recent request)
+was dropped in November 2026: it is a random 87 character string that barely compresses, so it was
+over half the size of the consolidated tables (e.g. 760 MB of the 1.4 GB October 2026 table).
+Consolidated tables from 2026-11 onwards don't have this column; earlier tables still do."""
+DROPPED_COLUMNS = ['Host_Id']
 """str: default remote log location, can be found in server access logging config page."""
 REMOTE_LOG_LOCATION = 'info/ibl-brain-wide-map-public/logs/server-access-logs/'
+"""str: the bucket whose access logs are consolidated (used in the consolidated file names)."""
+SOURCE_BUCKET = 'ibl-brain-wide-map-public'
 LOCAL_LOG_LOCATION = Path.home().joinpath('s3_logs')
 
 
@@ -206,9 +218,10 @@ def _iter_objects(log_location, date_range=None, s3_bucket=None):
             yield obj
 
 
-def _iter_logs(log_location, date_range=None, s3_bucket=None):
+def list_log_keys(log_location=REMOTE_LOG_LOCATION, date_range=None, s3_bucket=None,
+                  return_sizes=False):
     """
-    Iterate over S3 objects in a collection, yield logs that fall within a given date range.
+    Return the keys of all log files within a given date range.
 
     Parameters
     ----------
@@ -218,18 +231,251 @@ def _iter_logs(log_location, date_range=None, s3_bucket=None):
         An optional date range to filter logs by.
     s3_bucket: s3.bucket
         An s3 bucket instance
+    return_sizes : bool
+        If true, also return the size in bytes of each file (taken from the listing, no extra
+        requests).
 
-    Yields
+    Returns
     -------
-    io.BytesIO
-        A byte string buffer of each log file.
+    list of str
+        The log file keys.
+    list of int
+        The size of each file in bytes (only if return_sizes is true).
     """
-    for obj in _iter_objects(log_location, date_range, s3_bucket=s3_bucket):
-        yield BytesIO(obj.get()['Body'].read())
+    objects = list(_iter_objects(log_location, date_range, s3_bucket=s3_bucket))
+    keys = [obj.key for obj in objects]
+    return (keys, [obj.size for obj in objects]) if return_sizes else keys
 
 
-def read_remote_logs(date_range=None, log_location=REMOTE_LOG_LOCATION, s3_bucket=None) -> pd.DataFrame:
+def fetch_logs(keys, client, bucket_name, max_workers=32):
     """
+    Download log files concurrently.
+
+    Parameters
+    ----------
+    keys : list of str
+        The log file keys to download.
+    client : botocore.client.S3
+        A low-level S3 client (thread safe). Its max_pool_connections should be >= max_workers.
+    bucket_name : str
+        The name of the bucket containing the logs.
+    max_workers : int
+        The number of concurrent downloads.
+
+    Returns
+    -------
+    bytes
+        The raw contents of all log files joined in the same order as keys, each ending with a
+        newline.  The per-file buffers are freed before returning so only one copy is held.
+    list of int
+        The byte offset at which each file starts in the buffer, followed by the buffer length,
+        i.e. file i is raw[offsets[i]:offsets[i + 1]].
+    """
+    def fetch(key):
+        return client.get_object(Bucket=bucket_name, Key=key)['Body'].read()
+
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        blobs = list(tqdm(executor.map(fetch, keys), total=len(keys), unit=' files'))
+    return _join_logs(blobs)
+
+
+def _join_logs(blobs):
+    """
+    Join raw log files into a single buffer, ensuring each ends with a newline.
+
+    Returns the buffer and the byte offset of each file start, followed by the buffer length.
+    """
+    blobs = [b if not b or b.endswith(b'\n') else b + b'\n' for b in blobs]
+    offsets = [0]
+    for b in blobs:
+        offsets.append(offsets[-1] + len(b))
+    return b''.join(blobs), offsets
+
+
+def parse_logs(raw, keys=None, offsets=None) -> pd.DataFrame:
+    """
+    Parse raw S3 server access logs into a data frame in a single pass.
+
+    AWS occasionally adds columns and some logs (e.g. Feb 2024) contain an extra column, so rows
+    may have N_FIELDS - 1, N_FIELDS or N_FIELDS + 1 fields.  All are parsed into N_FIELDS + 1
+    columns (shorter rows are NaN padded) and the extra column is then resolved.  Rows with more
+    fields (e.g. log poisoning) are skipped and saved, along with their file name and line number,
+    to a temporary file.
+
+    As the files are joined, a quote left open in one row would swallow the rows after it, even
+    those in the next file.  The number of rows parsed is therefore checked against the number of
+    lines, and an error is raised if they differ, or if any row has too few fields (e.g. truncated).
+
+    Parameters
+    ----------
+    raw : bytes, list of bytes
+        The raw log contents, either joined (as returned by fetch_logs) or one item per file.
+    keys : list of str, optional
+        The name of each file, used to report malformed rows.
+    offsets : list of int, optional
+        For joined contents, the start of each file and the buffer length (as returned by
+        fetch_logs).  Without these, malformed rows are reported by line in the joined buffer.
+
+    Returns
+    -------
+    pd.DataFrame
+        A pandas data frame of server access logs.
+
+    Raises
+    ------
+    pd.errors.ParserError
+        The logs could not be parsed cleanly: a row has too few fields, or the number of rows
+        doesn't match the number of lines (e.g. a quote left open).
+    """
+    if not isinstance(raw, (bytes, bytearray)):
+        raw, offsets = _join_logs(raw)
+    if offsets is None:
+        offsets = [0, len(raw)]
+    if keys is None or len(keys) != len(offsets) - 1:
+        keys = [f'file {i}' for i in range(len(offsets) - 1)]
+    if not raw.strip():
+        return pd.DataFrame(columns=COL_NAMES)
+
+    try:
+        df, bad_lines = _read_logs(raw)
+    except pd.errors.ParserError as ex:
+        raise pd.errors.ParserError(
+            f'Could not parse the logs, possibly due to a quote left open: {ex}') from ex
+    n_lines = _count_rows(raw)
+    if len(df) + len(bad_lines) != n_lines:
+        raise pd.errors.ParserError(
+            f'{n_lines:,} log rows but {len(df):,} parsed and {len(bad_lines):,} skipped: some rows '
+            'were probably merged, e.g. by a quote left open')
+    if (short := df[N_FIELDS - 2].isna()).any():
+        raise pd.errors.ParserError(
+            f'{short.sum():,} log rows have fewer than {N_FIELDS - 1} fields (truncated?), '
+            f'e.g. Request_IDs {list(df.loc[short, 6].head(3))}')
+    if bad_lines:
+        _save_malformed_rows(_locate_lines(raw, bad_lines, keys, offsets))
+
+    try:
+        if df[N_FIELDS].isna().all():
+            df = df.drop(columns=[N_FIELDS])
+            df.columns = COL_NAMES
+        else:
+            df = fix_extra_column_entries(df)
+    except Exception:
+        temp_dir = Path(gettempdir()).joinpath('s3_logs')
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        pickle_file = temp_dir.joinpath(f'raw_logs_{pd.Timestamp.now():%Y%m%dT%H%M%S}.pkl')
+        print(f'Pickling raw log data to {pickle_file} for later analysis.')
+        with pickle_file.open('wb') as file:
+            pickle.dump(df, file)
+        raise
+    return df
+
+
+def _read_logs(raw):
+    """
+    Read log rows into N_FIELDS + 1 columns of strings, skipping rows with too many fields.
+
+    Returns the data frame and the (1-based) line numbers of the skipped rows.  Raises
+    pd.errors.ParserError if the data can't be tokenized (e.g. a quote left open at the end).
+    """
+    if not raw.strip():
+        return pd.DataFrame(columns=range(N_FIELDS + 1), dtype=object), []
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always', pd.errors.ParserWarning)
+        df = pd.read_csv(BytesIO(raw), sep=' ', header=None, dtype=object,
+                         names=range(N_FIELDS + 1), on_bad_lines='warn')
+    bad_lines = []
+    for w in caught:
+        if issubclass(w.category, pd.errors.ParserWarning):
+            bad_lines.extend(map(int, re.findall(r'Skipping line (\d+)', str(w.message))))
+        else:  # re-emit any unrelated warnings
+            warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
+    return df, bad_lines
+
+
+def _count_rows(raw):
+    """The number of non-blank lines in a newline terminated buffer."""
+    n_blank = sum(1 for _ in re.finditer(rb'\n(?=\n)', raw)) + raw.startswith(b'\n')
+    return raw.count(b'\n') + (not raw.endswith(b'\n')) - n_blank
+
+
+def _locate_lines(raw, line_numbers, keys, offsets):
+    """
+    Map line numbers in a joined buffer to the file they came from.
+
+    Returns a list of (key, line number within the file, row) tuples.
+    """
+    if not line_numbers:
+        return []
+    rows = _get_lines(raw, line_numbers)
+    # The (1-based) buffer line number on which each file starts
+    first_lines, n = [], 1
+    for i0, i1 in zip(offsets[:-1], offsets[1:]):
+        first_lines.append(n)
+        n += raw.count(b'\n', i0, i1)
+    located = []
+    for line_no in line_numbers:
+        i = bisect_right(first_lines, line_no) - 1
+        located.append((keys[i], line_no - first_lines[i] + 1, rows[line_no]))
+    return located
+
+
+def _get_lines(raw, line_numbers):
+    """
+    Return the given (1-based) lines of a bytes buffer without decoding or splitting all of it.
+
+    Parameters
+    ----------
+    raw : bytes
+        A newline separated buffer.
+    line_numbers : iterable of int
+        The 1-based line numbers to extract.
+
+    Returns
+    -------
+    dict of int: str
+        Map of line number to decoded line ('' if out of range).
+    """
+    lines = {}
+    line, pos = 1, 0
+    for target in sorted(set(line_numbers)):
+        while line < target and pos != -1:
+            pos = raw.find(b'\n', pos)
+            if pos != -1:
+                pos += 1
+            line += 1
+        if pos == -1 or target < 1 or pos >= len(raw):
+            lines[target] = ''
+            continue
+        end = raw.find(b'\n', pos)
+        lines[target] = raw[pos:end if end != -1 else len(raw)].decode(errors='replace')
+    return lines
+
+
+def _save_malformed_rows(malformed):
+    """
+    Write the skipped log rows to a temporary file and warn.
+
+    Parameters
+    ----------
+    malformed : list of (str, int, str)
+        The file name, line number within that file and contents of each skipped row.
+    """
+    temp_dir = Path(gettempdir()).joinpath('s3_logs')
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    malformed_file = temp_dir.joinpath(f'malformed_{pd.Timestamp.now():%Y%m%dT%H%M%S}.log')
+    with malformed_file.open('w', encoding='utf-8') as file:
+        for key, line_no, row in malformed:
+            file.write(f'{key}\t{line_no}\t{row}\n')
+    files = sorted({key.rsplit('/', 1)[-1] for key, *_ in malformed})
+    warnings.warn(f'Skipped {len(malformed)} malformed log rows in {len(files)} file(s) '
+                  f'({", ".join(files[:5])}{", ..." if len(files) > 5 else ""}). '
+                  f'Saved malformed rows to {malformed_file}')
+
+
+def read_remote_logs(date_range=None, log_location=REMOTE_LOG_LOCATION, s3_bucket=None,
+                     keys=None, client=None, max_workers=None) -> pd.DataFrame:
+    """
+    Download (concurrently) and parse remote S3 server access logs.
 
     Parameters
     ----------
@@ -239,23 +485,28 @@ def read_remote_logs(date_range=None, log_location=REMOTE_LOG_LOCATION, s3_bucke
         The location of the server access log files on the private bucket.
     s3_bucket: s3.bucket
         An s3 bucket instance
+    keys : list of str, optional
+        The log file keys to read. If None, the keys are listed using the date range.
+    client : botocore.client.S3, optional
+        A low-level S3 client with a connection pool size >= max_workers. Defaults to the bucket's
+        own client (pool size 10).
+    max_workers : int, optional
+        The number of concurrent downloads. Defaults to the client's connection pool size.
 
     Returns
     -------
     pd.DataFrame
         A pandas data frame of remote server access logs.
     """
-    log_files = tqdm(_iter_logs(log_location, date_range, s3_bucket=s3_bucket), unit=' files')
-    logs = (pd.read_csv(log, sep=' ', header=None) for log in log_files)
-    df = pd.concat(logs, ignore_index=True)
-    try:
-        df.columns = COL_NAMES
-    except ValueError as ex:
-        if re.search(rf'Expected axis has {N_FIELDS + 1} elements, new values have {N_FIELDS} elements', str(ex)):
-            df = fix_extra_column_entries(df)
-        else:
-            raise ex
-    return df
+    if s3_bucket is None:
+        s3, bucket_name = aws.get_s3_from_alyx(AlyxClient())
+        s3_bucket = s3.Bucket(name=bucket_name)
+    if keys is None:
+        keys = list_log_keys(log_location, date_range, s3_bucket=s3_bucket)
+    client = client or s3_bucket.meta.client
+    max_workers = max_workers or client.meta.config.max_pool_connections
+    raw, offsets = fetch_logs(keys, client, s3_bucket.name, max_workers=max_workers)
+    return parse_logs(raw, keys=keys, offsets=offsets)
 
 
 def read_remote_logs_robust(date_range=None, log_location=REMOTE_LOG_LOCATION, s3_bucket=None) -> pd.DataFrame:
@@ -359,6 +610,36 @@ def read_remote_logs_robust(date_range=None, log_location=REMOTE_LOG_LOCATION, s
     return df
 
 
+def delete_logs(keys, client, bucket_name, batch_size=1000):
+    """
+    Delete objects in batches of up to 1000 keys per request.
+
+    Parameters
+    ----------
+    keys : list of str
+        The keys to delete.
+    client : botocore.client.S3
+        A low-level S3 client with DELETE permissions.
+    bucket_name : str
+        The name of the bucket containing the keys.
+    batch_size : int
+        The number of keys per request (max 1000).
+
+    Raises
+    ------
+    RuntimeError
+        Any keys failed to delete.
+    """
+    errors = []
+    for i in tqdm(range(0, len(keys), batch_size), unit=' batches'):
+        batch = keys[i:i + batch_size]
+        res = client.delete_objects(
+            Bucket=bucket_name, Delete={'Objects': [{'Key': k} for k in batch], 'Quiet': True})
+        errors.extend(res.get('Errors', []))
+    if errors:
+        raise RuntimeError(f'Failed to delete {len(errors)} log files, e.g. {errors[0]}')
+
+
 def fix_extra_column_entries(df):
     """
     Some logs (particularly in Feb 2024) have an extra column, this seems to be column 10. This code finds the rows
@@ -376,9 +657,9 @@ def fix_extra_column_entries(df):
     pandas Dataframe
         The dataframe with fixed columns
     """
-    probs = df[df[24].str.endswith('.amazonaws.com')]  # Host_Header column
+    probs = df[df[24].str.contains('.amazonaws.com', regex=False, na=False)]  # Host_Header column
     if probs.empty:
-        assert df[23].str.endswith('.amazonaws.com').all()
+        assert df[23].str.contains('.amazonaws.com', regex=False, na=False).all()
         # Most columns are correct, just drop the last, extra column
         df = df.drop(columns=[27])
     else:
@@ -426,7 +707,7 @@ def column_qc(df):
         'Error_Code': lambda col: col.isin(common_errors),
         'Bytes_Sent': lambda col: pd.to_numeric(col, errors='coerce').notna(),
         'Object_Size': lambda col: pd.to_numeric(col, errors='coerce').notna(),
-        'Total_Time': lambda col: pd.to_numeric(col, errors='coerce').notna() | col == '-',
+        'Total_Time': lambda col: pd.to_numeric(col, errors='coerce').notna() | (col == '-'),
         'Turn_Around_Time': lambda col: pd.to_numeric(col, errors='coerce').notna() | col.str.match(r'^-$', na=False),
         'Referrer': lambda col: col.str.startswith('http') | col.str.match(r'^-$', na=False),
         'User_Agent': lambda col: col.str.contains('/'),  # e.g. Boto3, Safari, curl, etc. separated by slashes
@@ -490,6 +771,29 @@ def get_remote_log_date_range(log_location=REMOTE_LOG_LOCATION, s3_bucket=None):
     return _timestamp(log_files[0]), _timestamp(log_files[-1])
 
 
+def drop_unused_columns(df):
+    """
+    Remove the DROPPED_COLUMNS (e.g. Host_Id) from a log table, in place, to free their memory.
+
+    Call this once the logs are parsed: the columns must not be removed while reading, as rows
+    with an extra field are repaired by column position (see fix_extra_column_entries).
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        A log table, with or without the columns.
+
+    Returns
+    -------
+    pd.DataFrame
+        The same data frame, without the dropped columns.
+    """
+    for col in DROPPED_COLUMNS:
+        if col in df.columns:
+            del df[col]
+    return df
+
+
 def prepare_for_parquet(df):
     """
     Ensures log table has correct column names and data types suitable for parquet.
@@ -526,6 +830,13 @@ def prepare_for_parquet(df):
     # In some instance the http status is given as a string, convert to int
     df['HTTP_status'] = df['HTTP_status'].astype(int)
     df.loc[df.ACL_Required.isin(('-', np.nan)), 'ACL_Required'] = pd.NA
+
+    # parse_logs reads every column as object. Where pandas stores text in its own str dtype
+    # (pandas >= 3), convert the remaining text columns so the table (and parquet schema) matches
+    # what read_csv's type inference gives. Done here, as the str dtype rejects the numbers set above.
+    if pd.Series(['']).dtype != object:
+        text_cols = [c for c in df.columns if df[c].dtype == object]
+        df[text_cols] = df[text_cols].astype(str)
     return df
 
 
@@ -596,11 +907,13 @@ def load_all_local_logs(local_log_location=None, glob_pattern='*.pqt'):
     return all_logs
 
 
-def upload_table(df, key, bucket):
+def upload_table(df, key, bucket, tmp_dir=None):
     """
     Upload a data frame to a given bucket location.
 
-    Writes the table to a temporary directory, then downloads and reads the file after upload.
+    Writes the table to a temporary directory, uploads it, then downloads the file and checks its
+    size and parquet metadata (number of rows and columns) match.  Only the parquet footer is read
+    back, so no second copy of the table is loaded into memory.
 
     Parameters
     ----------
@@ -610,21 +923,248 @@ def upload_table(df, key, bucket):
         The destination location within the bucket.
     bucket : s3.Bucket
         The S3 bucket object.
+    tmp_dir : str, pathlib.Path, optional
+        Where to write the temporary parquet files. Defaults to LOCAL_LOG_LOCATION rather than the
+        system temp directory, which may be RAM backed (tmpfs).
     """
     if isinstance(key, str):
         key = PurePosixPath(key)
-    # df.to_parquet(f's3://{dst_bucket_name}/{s3_url}')
-    with TemporaryDirectory() as tdir:
+    tmp_dir = Path(tmp_dir or LOCAL_LOG_LOCATION)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=tmp_dir) as tdir:
         # Save
         filepath = Path(tdir) / key.name
         df.to_parquet(filepath)
+        local_size = filepath.stat().st_size
         # Upload
         bucket.upload_file(str(filepath), key.as_posix())
 
     # Read after write
-    with TemporaryDirectory() as tdir:
+    with TemporaryDirectory(dir=tmp_dir) as tdir:
         filepath = Path(tdir) / key.name
         # Download
         bucket.download_file(key.as_posix(), str(filepath))
-        df2 = pd.read_parquet(filepath)
-        assert (df2.size == df.size) and (df2.shape == df.shape)
+        assert filepath.stat().st_size == local_size, 'uploaded file size mismatch'
+        metadata = pq.read_metadata(filepath)
+        # Non-range indices (e.g. the IP table's 'ip' index) are stored as extra columns
+        index_cols = (metadata.schema.to_arrow_schema().pandas_metadata or {}).get('index_columns', [])
+        n_index_cols = sum(isinstance(col, str) for col in index_cols)
+        assert metadata.num_rows == df.shape[0], 'uploaded table row count mismatch'
+        assert metadata.num_columns - n_index_cols == df.shape[1], 'uploaded table column count mismatch'
+
+
+"""list of str: the log table columns needed to build the downloads table."""
+DOWNLOAD_SOURCE_COLUMNS = [
+    'Time', 'Time_Offset', 'Remote_IP', 'Requester_ARN/Canonical_ID', 'Operation', 'Key',
+    'HTTP_status', 'Bytes_Sent', 'Object_Size', 'Total_Time', 'User_Agent']
+"""str: case-insensitive pattern of user agents that are bots rather than people (NB: 'bot\\b' so
+that Boto3 and botocore don't match).  Not stored in the downloads table, so that the definition can
+change without rebuilding past tables; filter with e.g.
+``dl[~dl.User_Agent.str.contains(BOT_USER_AGENT_PATTERN, case=False, na=False)]``."""
+BOT_USER_AGENT_PATTERN = r'facebookexternalhit|(?:bot|crawler|spider)\b'
+
+
+DOWNLOADS_COLUMNS = [
+    'Remote_IP', 'Key', 'start_time', 'end_time', 'n_requests', 'HTTP_status',
+    'bytes_sent', 'object_size', 'fraction', 'complete', 'total_time_ms', 'User_Agent',
+    'Requester_ARN/Canonical_ID']
+
+
+def summarise_downloads(df, max_gap=300, complete_tol=0.05) -> pd.DataFrame:
+    """
+    Summarise a log table into one row per file download.
+
+    Only successful object downloads are kept (REST.GET.OBJECT with HTTP status 200 or 206).
+    A 200 request is for the whole file, so each one is a download of its own.  Large files are
+    often fetched in many pieces (ranged requests, status 206), each logged separately, so these
+    are grouped: pieces from the same IP for the same file belong to the same download unless more
+    than `max_gap` seconds pass between the end of the previous pieces (start time + Total_Time)
+    and the start of the next one.  Pieces are never grouped with 200 requests.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        A consolidated log table (needs the DOWNLOAD_SOURCE_COLUMNS columns).
+    max_gap : float
+        The maximum gap in seconds between requests of the same download.
+    complete_tol : float
+        A download is marked complete if the bytes sent are at least (1 - complete_tol) times the
+        object size.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per download, sorted by start time, with the columns:
+        - Remote_IP, Key: the IP address and the file downloaded;
+        - start_time, end_time: the (UTC) start of the first request and end of the last;
+        - n_requests: the number of requests (pieces);
+        - HTTP_status: 200 for a single whole-file request, 206 for a download fetched in pieces;
+        - bytes_sent, object_size: the total bytes sent and the size of the file;
+        - fraction: bytes_sent / object_size (NaN if the size is unknown or 0); about 1 for a
+          whole file, < 1 for a partial read or interrupted download, > 1 when pieces of repeat
+          downloads (e.g. from several people behind the same IP) were grouped together;
+        - complete: whether fraction >= 1 - complete_tol;
+        - total_time_ms: the summed Total_Time of the requests;
+        - User_Agent, Requester_ARN/Canonical_ID: of the first request (to filter out bots, see
+          BOT_USER_AGENT_PATTERN).
+        The max_gap used is stored in the attrs (saved in the parquet metadata).
+
+    See Also
+    --------
+    merge_downloads : combine the downloads tables of a log table split into parts.
+    """
+    is_download = (df['Operation'] == 'REST.GET.OBJECT') & df['HTTP_status'].isin([200, 206])
+    # Copy only the columns needed (a full log table has 27)
+    g = df.loc[is_download, ['Time', 'Time_Offset', 'Remote_IP', 'Requester_ARN/Canonical_ID',
+                             'Key', 'HTTP_status', 'Bytes_Sent', 'Object_Size', 'Total_Time',
+                             'User_Agent']]
+    if g.empty:
+        return _empty_downloads(max_gap)
+
+    # Request start in ms since epoch (UTC). Time is e.g. '[30/Sep/2026:23:11:27', offset '+0000]'
+    start = pd.to_datetime(g['Time'].str.lstrip('[') + g['Time_Offset'].str.rstrip(']'),
+                           format='%d/%b/%Y:%H:%M:%S%z', utc=True)
+    start_ms = _to_ms(start)
+    duration_ms = g['Total_Time'].fillna(0).to_numpy(dtype=float)
+    requests = pd.DataFrame({
+        'Remote_IP': g['Remote_IP'].to_numpy(),
+        'Key': g['Key'].to_numpy(),
+        'start_ms': start_ms,
+        'end_ms': start_ms + np.ceil(duration_ms).astype(np.int64),
+        'n_requests': np.ones(len(g), dtype=np.int64),
+        'ranged': (g['HTTP_status'] == 206).to_numpy(),
+        'bytes_sent': g['Bytes_Sent'].to_numpy(dtype=np.int64),
+        'object_size': g['Object_Size'].to_numpy(dtype=float),
+        'total_time_ms': duration_ms,
+        'User_Agent': g['User_Agent'].to_numpy(),
+        'Requester_ARN/Canonical_ID': g['Requester_ARN/Canonical_ID'].to_numpy(),
+    })
+    return _group_downloads(requests, max_gap, complete_tol)
+
+
+def merge_downloads(tables, max_gap=None, complete_tol=0.05) -> pd.DataFrame:
+    """
+    Combine the downloads tables made from the parts of one month's log table.
+
+    A download may be split across parts (e.g. some pieces in PART1 and the rest in PART2), so the
+    downloads are grouped again using the same rule.  The result is the same as summarising all
+    the parts as one log table, without having to load them all at once.
+
+    Parameters
+    ----------
+    tables : iterable of pd.DataFrame
+        The downloads tables returned by summarise_downloads for each part.
+    max_gap : float, optional
+        The maximum gap in seconds between requests of the same download.  Defaults to the one
+        the tables were made with; they must all have used the same.
+    complete_tol : float
+        A download is marked complete if the bytes sent are at least (1 - complete_tol) times the
+        object size.
+
+    Returns
+    -------
+    pd.DataFrame
+        The combined downloads table (see summarise_downloads).
+    """
+    tables = list(tables)
+    gaps = {t.attrs.get('max_gap_s') for t in tables}
+    if max_gap is None:
+        if len(gaps) != 1 or None in gaps:
+            raise ValueError(f'tables were made with different or unknown max gaps: {gaps}')
+        max_gap, = gaps
+    elif gaps - {max_gap}:
+        raise ValueError(f'tables were made with max gaps {gaps}, not {max_gap}')
+    tables = [t for t in tables if not t.empty]
+    if not tables:
+        return _empty_downloads(max_gap)
+    df = pd.concat(tables, ignore_index=True)
+    rows = pd.DataFrame({
+        'Remote_IP': df['Remote_IP'].to_numpy(),
+        'Key': df['Key'].to_numpy(),
+        'start_ms': _to_ms(df['start_time']),
+        'end_ms': _to_ms(df['end_time']),
+        'n_requests': df['n_requests'].to_numpy(dtype=np.int64),
+        'ranged': (df['HTTP_status'] == 206).to_numpy(),
+        'bytes_sent': df['bytes_sent'].to_numpy(dtype=np.int64),
+        'object_size': df['object_size'].to_numpy(dtype=float),
+        'total_time_ms': df['total_time_ms'].to_numpy(dtype=float),
+        'User_Agent': df['User_Agent'].to_numpy(),
+        'Requester_ARN/Canonical_ID': df['Requester_ARN/Canonical_ID'].to_numpy(),
+    })
+    del df
+    return _group_downloads(rows, max_gap, complete_tol)
+
+
+def _to_ms(times):
+    """Convert a series of UTC datetimes to integer milliseconds since the epoch."""
+    times = pd.Series(times)
+    if times.dt.tz is not None:
+        times = times.dt.tz_convert('UTC').dt.tz_localize(None)
+    return times.to_numpy(dtype='datetime64[ms]').astype(np.int64)
+
+
+def _empty_downloads(max_gap):
+    out = pd.DataFrame(columns=DOWNLOADS_COLUMNS)
+    out.attrs['max_gap_s'] = max_gap
+    return out
+
+
+def _group_downloads(rows, max_gap, complete_tol):
+    """
+    Group requests (or downloads) into downloads.
+
+    Parameters
+    ----------
+    rows : pd.DataFrame
+        Requests or downloads, with the columns Remote_IP, Key, start_ms, end_ms, n_requests,
+        ranged, bytes_sent, object_size, total_time_ms, User_Agent and
+        Requester_ARN/Canonical_ID; ranged is True for 206 pieces.  Only ranged rows are grouped;
+        others (200 requests) stay on their own.
+    max_gap : float
+        The maximum gap in seconds between rows of the same download.
+    complete_tol : float
+        See summarise_downloads.
+
+    Returns
+    -------
+    pd.DataFrame
+        The downloads table (see summarise_downloads).
+    """
+    r = rows.sort_values(['Remote_IP', 'Key', 'ranged', 'start_ms'], kind='stable',
+                         ignore_index=True)
+    # Ranged rows continuing the same IP and file as the (ranged) row above
+    ip, key, ranged = r['Remote_IP'].to_numpy(), r['Key'].to_numpy(), r['ranged'].to_numpy()
+    same = np.zeros(len(r), dtype=bool)
+    same[1:] = (ip[1:] == ip[:-1]) & (key[1:] == key[:-1]) & ranged[1:] & ranged[:-1]
+    # Gap from the latest end of the previous rows (pieces overlap when fetched in parallel)
+    start_ms, end_ms = r['start_ms'].to_numpy(), r['end_ms'].to_numpy()
+    latest_end = pd.Series(end_ms).groupby(np.cumsum(~same)).cummax().to_numpy()
+    gap_s = np.full(len(r), np.inf)
+    gap_s[1:] = (start_ms[1:] - latest_end[:-1]) / 1000
+    new_download = ~same | (gap_s > max_gap)
+
+    # One row per download
+    first = np.flatnonzero(new_download)
+    download_id = np.cumsum(new_download) - 1
+    bytes_sent = np.add.reduceat(r['bytes_sent'].to_numpy(), first)
+    object_size = pd.Series(r['object_size'].to_numpy()).groupby(download_id).max().to_numpy()
+    with np.errstate(divide='ignore', invalid='ignore'):
+        fraction = np.where(object_size > 0, bytes_sent / object_size, np.nan)
+    out = pd.DataFrame({
+        'Remote_IP': ip[first],
+        'Key': key[first],
+        'start_time': pd.to_datetime(start_ms[first], unit='ms', utc=True),
+        'end_time': pd.to_datetime(np.maximum.reduceat(end_ms, first), unit='ms', utc=True),
+        'n_requests': np.add.reduceat(r['n_requests'].to_numpy(), first),
+        'HTTP_status': np.where(ranged[first], 206, 200),
+        'bytes_sent': bytes_sent,
+        'object_size': object_size,
+        'fraction': fraction,
+        'complete': fraction >= 1 - complete_tol,
+        'total_time_ms': np.add.reduceat(r['total_time_ms'].to_numpy(), first),
+        'User_Agent': r['User_Agent'].iloc[first].to_numpy(),
+        'Requester_ARN/Canonical_ID': r['Requester_ARN/Canonical_ID'].iloc[first].to_numpy(),
+    })
+    out = out.sort_values('start_time', kind='stable', ignore_index=True)
+    out.attrs['max_gap_s'] = max_gap
+    return out
