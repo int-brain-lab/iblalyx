@@ -18,10 +18,13 @@ import pandas as pd
 django.setup()
 
 from data.models import DataNotice, Dataset  # noqa: E402
+import alyx.base  # noqa: E402
 
 COMMIT = False  # Set to True to create the notice; otherwise only print what would be done
 REVISION = '2026-12-14'
-FILE_PIDS = Path(__file__).parents[2].joinpath('releases', '2026_Q4_IBL_et_al_probe_sync_lag_pids.csv')
+# iblalyx sits next to the alyx repository (__file__ is not this script in the Django shell)
+FILE_PIDS = Path(alyx.base.__file__).parents[3].joinpath(
+    'iblalyx', 'releases', '2026_Q4_IBL_et_al_probe_sync_lag_pids.csv')
 
 DESCRIPTION = f"""\
     ### The issue
@@ -50,13 +53,19 @@ DESCRIPTION = f"""\
 
 def find_datasets(df_pids):
     """Return (dataset pk, session pk) of the probe sync and spike times of the insertions in revisions before
-    `REVISION`."""
+    `REVISION` that a dataset of revision `REVISION` supersedes (same session, collection and name).
+
+    Datasets without a `REVISION` counterpart are left out: the spike times corrected in place (same dataset id),
+    later re-sortings, and the insertions that were not patched.
+    """
     q = Q()
     for rec in df_pids.itertuples():
         q |= Q(session=rec.eid, collection__regex=rf'^alf/{rec.pname}(/[^/]+)?$', name='spikes.times.npy')
-        q |= Q(session=rec.eid, collection=f'raw_ephys_data/{rec.pname}', name__regex=r'\.(sync|timestamps)\.npy$')
-    qs = Dataset._base_manager.filter(q).exclude(revision__name__gte=REVISION)
-    return list(qs.values_list('pk', 'session'))
+        q |= Q(session=rec.eid, collection=f'raw_ephys_data/{rec.pname}', name__regex=r'^_spikeglx_.*\.(sync|timestamps)\.npy$')
+    qs = Dataset._base_manager.filter(q)
+    new_keys = set(qs.filter(revision__name=REVISION).values_list('session', 'collection', 'name'))
+    old = qs.exclude(revision__name__gte=REVISION).values_list('pk', 'session', 'collection', 'name')
+    return [(pk, session) for pk, session, collection, name in old if (session, collection, name) in new_keys]
 
 
 def create_notice(df_pids, **kwargs):

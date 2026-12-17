@@ -47,6 +47,12 @@ PUBLIC_DS_FILES = ['2021_Q1_IBL_et_al_Behaviour_datasets.pqt',
                    '2026_Q2_Ghani_et_al_datasets.pqt',
                    '2026_Q3_Großmann_et_al.pqt',
                    '2026_Q3_IBL_et_al_BWM_refined_alignments_datasets.pqt',
+                   '2026_Q4_IBL_et_al_probe_sync_lag_datasets.pqt',
+                   '2026_Q4_IBL_et_al_BWM_datasets.pqt',
+                   '2026_Q4_IBL_et_al_RepeatedSite_datasets.pqt',
+                   '2026_Q4_Zang_et_al_Aging_datasets.pqt',
+                   '2026_Q4_Pan_Vazquez_et_al_datasets.pqt',
+                   '2026_Q4_Biderman_Whiteway_et_al_datasets.pqt',
                    'Brainwidemap_datasets.pqt',
                    '2026_Q3_Miska_et_al_datasets.pqt'
                    ]
@@ -80,6 +86,12 @@ PUBLIC_DS_TAGS = [
     "3d788949-b148-482f-a510-387e44e7bd25",  # 2026_Q2_Ghani_et_al
     "7622b5b5-e0cf-4c33-b696-cf0f419e638a",  # 2026_Q3_Großmann_et_al
     "b424344e-9c28-42fc-8bb3-1160bb47652b",  # 2026_Q3_IBL_et_al_BWM_refined_alignments
+    "f016f6a7-898e-4d8d-a6d2-9dc8c27473fe",  # 2026_Q4_IBL_et_al_probe_sync_lag
+    "0007795a-3a6e-43e6-8b0f-a76cb15d24a5",  # 2026_Q4_IBL_et_al_BWM
+    "800ae33c-67cf-4004-84a0-f9cc676a9a3a",  # 2026_Q4_IBL_et_al_RepeatedSite
+    "d185b29a-4992-4e14-9895-10475f73ea09",  # 2026_Q4_Zang_et_al_Aging
+    "a5e51a89-b4ed-4e44-b3cd-4a0b6bbad51b",  # 2026_Q4_Pan_Vazquez_et_al
+    "93d5ae76-3b55-4e42-9736-5b8fd31102e7",  # 2026_Q4_Biderman_Whiteway_et_al
     "91e97ebe-d7c4-4111-b92a-5b3f80e262b6",  # Brainwidemap
     "5d6a2c6e-c6d0-423a-b00c-99f60d098032",  # 2026_Q3_Miska_et_al
 ]
