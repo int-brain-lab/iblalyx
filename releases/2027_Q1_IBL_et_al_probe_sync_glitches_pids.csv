@@ -1,0 +1,12 @@
+pid,eid,pname,lab,subject,date,number,version,diagnosis,max_residual_ms
+4836a465-c691-4852-a0b1-dcd2b1ce38a1,caa5dddc-9290-4e27-9f5e-575ba3598614,probe00,steinmetzlab,NR_0031,2023-07-14,1,3B,dropped_edges (probe),76360.9
+d0046384-16ea-4f69-bae9-165e8d0aeacf,caa5dddc-9290-4e27-9f5e-575ba3598614,probe01,steinmetzlab,NR_0031,2023-07-14,1,3B,dropped_edges (probe),76182.1
+367e94f6-df51-4120-a297-77fa88dcec31,bd8b204f-a42e-45c1-a8f0-71c6223a6657,probe00,hausserlab,PL015,2022-02-18,1,3B,dropped_edges (probe),69506.6
+7967a14e-1bf0-4666-acb4-9b08ba8f3385,f30ab838-98bd-4b64-b721-61209cfd6ae9,probe01,hausserlab,PL019,2022-04-22,5,3B,dropped_edges (probe),9006.2
+ad597f5f-5201-4e02-9a28-1fb1a75746cc,f30ab838-98bd-4b64-b721-61209cfd6ae9,probe00,hausserlab,PL019,2022-04-22,5,3B,dropped_edges (probe),8985.5
+0fed7207-f747-428b-b4c0-854cabb50d9e,1211f4af-d3e4-4c4e-9d0b-75a0bc2bf1f0,probe01,wittenlab,ibl_witten_13,2019-11-25,1,3A,irregular_3A_reference,4994.6
+0b8ea3ec-e75b-41a1-9442-64f5fbc11a5a,a4a74102-2af5-45dc-9e41-ef7f5aed88be,probe00,mainenlab,ZFM-02368,2021-06-01,1,3B,duplicate_burst (ref),1455.4
+a5f2ec22-0ff3-4249-bd2f-6247c3990e53,a4a74102-2af5-45dc-9e41-ef7f5aed88be,probe01,mainenlab,ZFM-02368,2021-06-01,1,3B,duplicate_burst (ref),1455.4
+f2ea7211-85f3-4394-b03e-1302a1dfe79c,ff700fcb-f72c-4613-9738-1f82cbabc112,probe00,hausserlab,PL015,2022-07-20,1,3B,duplicate_burst (probe),781.1
+b2746c16-7152-45a3-a7f0-477985638638,614e1937-4b24-4ad3-9055-c8253d089919,probe01,hoferlab,SWC_014,2019-12-10,1,3B,single_edge_glitch (probe),154.1
+81f0087b-2bd1-4e48-8e86-e8206aee3d9d,8b1f4024-3d96-4ee7-95f9-8a1dfd4ce4ef,probe00,hausserlab,PL017,2021-11-09,1,3B,single_edge_glitch (probe),12.3
