@@ -3,7 +3,8 @@ Corrected spike times of the probe insertions whose probe sync is corrupted by a
 
 In 11 insertions (8 sessions), a sync glitch after the start of the recording (dropped edges, duplicate burst on the
 probe or the nidq, single edge glitch, irregular 3A reference) breaks the pairing of the probe and nidq sync edges
-from its onset on: spike times after the onset are off by 12 ms to 76 s against behaviour. Different defect from the
+from its onset on: spike times after the onset are off by up to 17 s against behaviour (the
+lfpack residuals, up to 76 s, also count sync edges after the last spike). Different defect from the
 probe sync lag (2026_Q4_IBL_et_al_probe_sync_lag.py), where the first edges are missing and the whole recording is
 shifted by k x 0.5 s. Investigation: https://github.com/int-brain-lab/lfpack/issues/8, report
 oliche-quarto/analyses/2026-08-lfpack-sync-issues (`reissue_sync.py`).

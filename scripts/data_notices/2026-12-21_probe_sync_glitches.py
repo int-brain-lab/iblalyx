@@ -33,8 +33,10 @@ DESCRIPTION = f"""\
     synchronised to behaviour by pairing the sync edges of the two streams. In these recordings a glitch during the
     recording (dropped edges, a duplicated burst of edges on the probe or the nidq, a single spurious edge, or an
     irregular reference line on a 3A probe) breaks the pairing from its onset on: **spike times after the glitch are
-    off against behaviour, by 12 ms to 76 s depending on the insertion**. Spike times before the glitch are correct,
-    and so are behaviour and video data.
+    off against behaviour, by up to 17 s depending on the insertion** (ibl_witten_13 2019-11-25 probe01: up to 17 s;
+    ZFM-02368 2021-06-01: 3.2 s; PL015 2022-07-20: 1 s; PL019 2022-04-22, SWC_014 2019-12-10, PL017 2021-11-09:
+    13 ms to 0.2 s, over a few seconds; NR_0031 2023-07-14 and PL015 2022-02-18: under 2 ms, the glitch is at the end
+    of the recording). Spike times before the glitch are correct, and so are behaviour and video data.
 
     This affects any analysis that aligns spikes to task events after the glitch onset: PSTHs, and decoding or
     encoding of stimulus, choice, movement and feedback. It affects 11 insertions, 5 of them in the Brain Wide Map.
