@@ -33,14 +33,16 @@ DRY_RUN = True
 TAG_NAME = '2026_Q4_IBL_et_al_probe_sync_lag'
 REVISION = '2026-12-14'
 NAME = 'passingSpikes.table.pqt'
-N_TABLES, N_PUBLIC = 61, 25  # production 2026-12-21: 17 BWM + 8 Witten dopamine public
+N_TABLES, N_PUBLIC = 58, 25  # production 2026-12-21: 17 BWM + 8 Witten dopamine public
 INHERIT_TAGS = ['Brainwidemap', 'RepeatedSite']
 DATED_TAGS = ['2026_Q4_IBL_et_al_BWM', '2026_Q4_IBL_et_al_RepeatedSite', '2026_Q4_Zang_et_al_Aging',
               '2026_Q4_Pan_Vazquez_et_al', '2026_Q4_Biderman_Whiteway_et_al']
 EXCLUDED_PIDS = ['7b00f29f-f67f-4fa9-b4c9-e844c44b7b6b']  # SH011 2020-02-06 probe01, not patched
+# MM012 2023-09-01 (3 iblsorter tables): placeholder re-sort of 2026-12-14, not public, waits for its own patch round
+EXCLUDED_EIDS = ['cd12492b-4d28-437e-93ed-485665483cc8']
 
 df_pids = pd.read_csv(IBL_ALYX_ROOT.joinpath('releases', f'{TAG_NAME}_pids.csv'))
-df_pids = df_pids[~df_pids['pid'].isin(EXCLUDED_PIDS)]
+df_pids = df_pids[~df_pids['pid'].isin(EXCLUDED_PIDS) & ~df_pids['eid'].isin(EXCLUDED_EIDS)]
 q = Q()
 for rec in df_pids.itertuples():
     q |= Q(session=rec.eid, collection__regex=rf'^alf/{rec.pname}(/[^/]+)?$', name=NAME)
