@@ -54,6 +54,7 @@ PUBLIC_DS_FILES = ['2021_Q1_IBL_et_al_Behaviour_datasets.pqt',
                    '2026_Q4_Pan_Vazquez_et_al_datasets.pqt',
                    '2026_Q4_Biderman_Whiteway_et_al_datasets.pqt',
                    '2026_Q4_IBL_et_al_ElectRA_datasets.pqt',
+                   '2026_Q3_ACNEI_BWM_pawstates_datasets.pqt',
                    'Brainwidemap_datasets.pqt',
                    '2026_Q3_Miska_et_al_datasets.pqt'
                    ]
@@ -94,6 +95,7 @@ PUBLIC_DS_TAGS = [
     "a5e51a89-b4ed-4e44-b3cd-4a0b6bbad51b",  # 2026_Q4_Pan_Vazquez_et_al
     "93d5ae76-3b55-4e42-9736-5b8fd31102e7",  # 2026_Q4_Biderman_Whiteway_et_al
     "9f120c97-9aa6-4461-b5ab-14b5ad91a5ee",  # 2026_Q4_IBL_et_al_ElectRA
+    "497a734e-39c2-4b15-bd19-a79a154d7a9b",  # 2026_Q3_ACNEI_BWM_pawstates
     "91e97ebe-d7c4-4111-b92a-5b3f80e262b6",  # Brainwidemap
     "5d6a2c6e-c6d0-423a-b00c-99f60d098032",  # 2026_Q3_Miska_et_al
 ]
