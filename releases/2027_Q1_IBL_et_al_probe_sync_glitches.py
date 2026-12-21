@@ -10,11 +10,12 @@ oliche-quarto/analyses/2026-08-lfpack-sync-issues (`reissue_sync.py`).
 
 The insertions (`2027_Q1_IBL_et_al_probe_sync_glitches_pids.csv`) get a new default revision `REVISION` of:
 - `raw_ephys_data/probeXX/*.sync.npy`, `*.timestamps.npy`: the probe sync;
-- `alf/probeXX[/<sorter>]/spikes.times.npy`: the spike times, for every spike sorting collection.
+- `alf/probeXX[/<sorter>]/spikes.times.npy`: the spike times, for every spike sorting collection;
+- `alf/probeXX[/<sorter>]/passingSpikes.table.pqt`: the spikes of the good units, where there is one.
 
 Stage 1 (always, read only): list the datasets that the patch supersedes (every revision of the probe sync and of the
 spike times of each collection), check the expected counts and write `<TAG_NAME>_superseded.pqt`.
-Stage 2 (once `REVISION` is set and registered): tag the new public datasets as for the sync lag release:
+Stage 2 (once `REVISION` is registered): tag the new public datasets as for the sync lag release:
 - `TAG_NAME`: the release as a whole, the 11 insertions (no `BWM` in the name, it holds non-BWM pids);
 - `NEW_TAGS`: one new dated tag per affected project, holding the new datasets whose superseded dataset is in one of
   its members. Its members are the complete member list of the current dated tag of the project plus that tag;
@@ -41,10 +42,13 @@ import iblalyx.releases.utils  # noqa: E402
 DRY_RUN = True
 
 TAG_NAME = '2027_Q1_IBL_et_al_probe_sync_glitches'
-REVISION = None  # set to the revision name of the patch once registered, e.g. '2027-01-xx' (open decision 1)
+REVISION = '2026-12-21'  # sdsc-slurms 2026-12_probe-sync-glitches/glitches.py
 N_PIDS, N_SESSIONS = 11, 8
-N_SUPERSEDED_KEYS = 41  # (session, collection, name): per probe sync + timestamps + one spikes.times per collection
+# (session, collection, name): per probe sync + timestamps, and per collection spikes.times (+ passingSpikes.table)
+N_SUPERSEDED_KEYS = 52
 INHERIT_TAGS = ['Brainwidemap', 'RepeatedSite']
+# spike times of each collection, and the spikes of the good units (loaded by the BWM loader)
+SPIKE_NAMES = ['spikes.times.npy', 'passingSpikes.table.pqt']
 # New dated tag: current dated tag of the project, whose members (plus itself) become the new tag's members
 NEW_TAGS = {
     '2027_Q1_IBL_et_al_BWM': '2026_Q4_IBL_et_al_BWM',  # NR_0031 x2, ZFM-02368 x2, PL017
@@ -63,7 +67,7 @@ assert df_pids['pid'].is_unique and df_pids.shape[0] == N_PIDS and df_pids['eid'
 # Stage 1: spike times of every spike sorting collection of the insertion, and the probe sync, all revisions
 q = Q()
 for rec in df_pids.itertuples():
-    q |= Q(session=rec.eid, collection__regex=rf'^alf/{rec.pname}(/[^/]+)?$', name='spikes.times.npy')
+    q |= Q(session=rec.eid, collection__regex=rf'^alf/{rec.pname}(/[^/]+)?$', name__in=SPIKE_NAMES)
     q |= Q(session=rec.eid, collection=f'raw_ephys_data/{rec.pname}', name__regex=r'^_spikeglx_.*\.(sync|timestamps)\.npy$')
 all_revisions = Dataset.objects.filter(q)
 old = all_revisions.exclude(revision__name=REVISION) if REVISION else all_revisions
@@ -77,7 +81,7 @@ def dset_keys(qs):
 old_keys = dset_keys(old)
 df_old = pd.DataFrame(sorted(old_keys), columns=['eid', 'collection', 'name'])
 df_old['pname'] = df_old['collection'].str.extract(r'^(?:alf|raw_ephys_data)/(probe\d{2})')[0]
-df_old['kind'] = df_old['name'].str.extract(r'\.(sync|timestamps|times)\.npy$')[0]
+df_old['kind'] = df_old['name'].str.extract(r'\.(sync|timestamps|times|table)\.(?:npy|pqt)$')[0]
 counts = df_old.groupby(['eid', 'pname', 'kind']).size().unstack(fill_value=0)
 counts = counts.reindex(pd.MultiIndex.from_frame(df_pids[['eid', 'pname']]), fill_value=0)
 print(counts.to_string())
@@ -158,7 +162,7 @@ def release():
         # 00a_check_existence.py on the new parquets, and `update_aws --session` on SDSC.
 
 
-if REVISION is None:
-    print('REVISION not set: stage 1 only, the patch is not registered yet')
+if not all_revisions.filter(revision__name=REVISION).exists():
+    print(f'no dataset in revision {REVISION}: stage 1 only, the patch is not registered yet')
 else:
     release()

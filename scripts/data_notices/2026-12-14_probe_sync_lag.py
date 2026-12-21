@@ -2,8 +2,9 @@
 
 In 69 Neuropixels recordings made with SpikeGLX < 20221012, the probe sync file misses its first edges, and the spike
 times are shifted against behaviour by k × 0.5 s. The 67 insertions with an Alyx record have corrected probe sync and
-spike times in revision `REVISION` (releases/2026_Q4_IBL_et_al_probe_sync_lag.py). This notice is linked to the
-datasets that the revision supersedes: every earlier revision of the probe sync and of the spike times.
+spike times in revision `REVISION` (releases/2026_Q4_IBL_et_al_probe_sync_lag.py), and corrected spikes of the good
+units (releases/2026_Q4_IBL_et_al_probe_sync_lag_passing_spikes.py). This notice is linked to the datasets that the
+revision supersedes: every earlier revision of the probe sync, of the spike times and of the good units table.
 
 The notice is matched by name so this script may be re-run.
 """
@@ -41,13 +42,20 @@ DESCRIPTION = f"""\
     connect-card firmware 3.2.186), and 4 sporadic cases.
 
     ### The fix
-    The probe sync (`*.sync.npy`, `*.timestamps.npy`) and the spike times (`spikes.times`) were re-extracted by pairing
-    the edges from the last one, and registered as the new default revision `{REVISION}`. Load the default revision,
-    or `revision='{REVISION}'`, to get the corrected spike times. No re-sorting is needed: the other spike sorting
-    datasets are unchanged.
+    The probe sync (`*.sync.npy`, `*.timestamps.npy`), the spike times (`spikes.times`) and the spikes of the good
+    units (`passingSpikes.table.pqt`) were re-extracted by pairing the edges from the last one, and registered as the
+    new default revision `{REVISION}`. Load the default revision, or `revision='{REVISION}'`, to get the corrected
+    spike times. No re-sorting is needed: the other spike sorting datasets are unchanged.
 
-    **The Brain Wide Map loader (`brainwidemap.bwm_loading`) loads the spike sorting with `revision='2024-05-06'`,
-    and so returns the shifted spike times for these insertions.**
+    The corrected datasets are in the 2026 Q4 dated tag of each affected project: `2026_Q4_IBL_et_al_BWM`,
+    `2026_Q4_IBL_et_al_RepeatedSite`, `2026_Q4_Zang_et_al_Aging`, `2026_Q4_Pan_Vazquez_et_al` and
+    `2026_Q4_Biderman_Whiteway_et_al`. Each holds the project's full release as of this update, earlier releases
+    included. The `Brainwidemap` and `RepeatedSite` tags include them too. Earlier dated tags are unchanged and keep
+    the shifted spike times, so that they reproduce their paper.
+
+    **The Brain Wide Map loader (`brainwidemap.bwm_loading.load_good_units`) loads `revision='2024-05-06'` by default
+    to reproduce the paper, and so returns the shifted spike times for these insertions: pass `revision=None` to load
+    the corrected ones.**
 """
 
 
@@ -60,7 +68,8 @@ def find_datasets(df_pids):
     """
     q = Q()
     for rec in df_pids.itertuples():
-        q |= Q(session=rec.eid, collection__regex=rf'^alf/{rec.pname}(/[^/]+)?$', name='spikes.times.npy')
+        q |= Q(session=rec.eid, collection__regex=rf'^alf/{rec.pname}(/[^/]+)?$',
+               name__in=['spikes.times.npy', 'passingSpikes.table.pqt'])
         q |= Q(session=rec.eid, collection=f'raw_ephys_data/{rec.pname}', name__regex=r'^_spikeglx_.*\.(sync|timestamps)\.npy$')
     qs = Dataset._base_manager.filter(q)
     new_keys = set(qs.filter(revision__name=REVISION).values_list('session', 'collection', 'name'))

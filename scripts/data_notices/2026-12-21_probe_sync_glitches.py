@@ -22,7 +22,7 @@ from data.models import DataNotice, Dataset  # noqa: E402
 import alyx.base  # noqa: E402
 
 COMMIT = False  # Set to True to create the notice; otherwise only print what would be done
-REVISION = None  # the revision of the patch, as in the release script (open decision 1)
+REVISION = '2026-12-21'  # the revision of the patch, as in the release script
 # iblalyx sits next to the alyx repository (__file__ is not this script in the Django shell)
 FILE_PIDS = Path(alyx.base.__file__).parents[3].joinpath(
     'iblalyx', 'releases', '2027_Q1_IBL_et_al_probe_sync_glitches_pids.csv')
@@ -40,14 +40,16 @@ DESCRIPTION = f"""\
     encoding of stimulus, choice, movement and feedback. It affects 11 insertions, 5 of them in the Brain Wide Map.
 
     ### The fix
-    The probe sync (`*.sync.npy`, `*.timestamps.npy`) and the spike times (`spikes.times`) of every spike sorting
-    were re-extracted excluding the glitched edges, and registered as the new default revision `{REVISION}`. Load the
+    The probe sync (`*.sync.npy`, `*.timestamps.npy`), the spike times (`spikes.times`) of every spike sorting and the
+    spikes of the good units (`passingSpikes.table.pqt`) were re-extracted excluding the glitched edges, and
+    registered as the new default revision `{REVISION}`. Load the
     default revision, or `revision='{REVISION}'`, to get the corrected spike times. No re-sorting is needed: the other
     spike sorting datasets are unchanged. The corrected datasets are in the 2027 Q1 dated tags of each project
     (`2027_Q1_IBL_et_al_BWM`, `2027_Q1_IBL_et_al_RepeatedSite`, `2027_Q1_IBL_et_al_ElectRA`, ...).
 
-    **The Brain Wide Map loader (`brainwidemap.bwm_loading`) loads the spike sorting with `revision='2024-05-06'`,
-    and so returns the uncorrected spike times for these insertions.**
+    **The Brain Wide Map loader (`brainwidemap.bwm_loading.load_good_units`) loads `revision='2024-05-06'` by default
+    to reproduce the paper, and so returns the uncorrected spike times for these insertions: pass `revision=None` to
+    load the corrected ones.**
 """
 
 
@@ -57,7 +59,8 @@ def find_datasets(df_pids):
     """
     q = Q()
     for rec in df_pids.itertuples():
-        q |= Q(session=rec.eid, collection__regex=rf'^alf/{rec.pname}(/[^/]+)?$', name='spikes.times.npy')
+        q |= Q(session=rec.eid, collection__regex=rf'^alf/{rec.pname}(/[^/]+)?$',
+               name__in=['spikes.times.npy', 'passingSpikes.table.pqt'])
         q |= Q(session=rec.eid, collection=f'raw_ephys_data/{rec.pname}', name__regex=r'^_spikeglx_.*\.(sync|timestamps)\.npy$')
     qs = Dataset._base_manager.filter(q)
     new_keys = set(qs.filter(revision__name=REVISION).values_list('session', 'collection', 'name'))
@@ -89,8 +92,6 @@ def create_notice(df_pids, **kwargs):
     return notice
 
 
-if REVISION is None:  # revision__name=None would match the datasets without a revision
-    raise SystemExit('REVISION not set: the patch is not registered yet')
 create_notice(
     pd.read_csv(FILE_PIDS),
     name='Spike times corrupted by a probe sync glitch',
