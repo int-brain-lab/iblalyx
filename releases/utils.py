@@ -56,7 +56,13 @@ PUBLIC_DS_FILES = ['2021_Q1_IBL_et_al_Behaviour_datasets.pqt',
                    '2026_Q4_IBL_et_al_ElectRA_datasets.pqt',
                    '2026_Q3_ACNEI_BWM_pawstates_datasets.pqt',
                    'Brainwidemap_datasets.pqt',
-                   '2026_Q3_Miska_et_al_datasets.pqt'
+                   '2026_Q3_Miska_et_al_datasets.pqt',
+                   '2027_Q1_IBL_et_al_probe_sync_glitches_datasets.pqt',
+                   '2027_Q1_IBL_et_al_BWM_datasets.pqt',
+                   '2027_Q1_IBL_et_al_RepeatedSite_datasets.pqt',
+                   '2027_Q1_Zang_et_al_Aging_datasets.pqt',
+                   '2027_Q1_Biderman_Whiteway_et_al_datasets.pqt',
+                   '2027_Q1_IBL_et_al_ElectRA_datasets.pqt',
                    ]
 
 PUBLIC_DS_TAGS = [
@@ -98,6 +104,12 @@ PUBLIC_DS_TAGS = [
     "497a734e-39c2-4b15-bd19-a79a154d7a9b",  # 2026_Q3_ACNEI_BWM_pawstates
     "91e97ebe-d7c4-4111-b92a-5b3f80e262b6",  # Brainwidemap
     "5d6a2c6e-c6d0-423a-b00c-99f60d098032",  # 2026_Q3_Miska_et_al
+    "9c7b283f-7b12-45ba-8bb2-2c1023317129",  # 2027_Q1_IBL_et_al_probe_sync_glitches
+    "9a6c245e-668e-4611-ab35-ae76d69c73c8",  # 2027_Q1_IBL_et_al_BWM
+    "4165ae3e-ccfb-4375-b42a-eeaf1fc41079",  # 2027_Q1_IBL_et_al_RepeatedSite
+    "021f32c1-75d0-42f7-96a2-f2fa55760b7a",  # 2027_Q1_Zang_et_al_Aging
+    "c03a802c-6887-4ddf-a2b1-602cc4230ee5",  # 2027_Q1_Biderman_Whiteway_et_al
+    "506919dc-758e-4bbf-8319-81e5c11a0fc8",  # 2027_Q1_IBL_et_al_ElectRA
 ]
 
 
