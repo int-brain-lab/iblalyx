@@ -1,0 +1,33 @@
+# Crontab for datauser on SDSC (ibl-ssh.flatironinstitute.org); moved from the mbox ubuntu crontab.
+# Tracked in iblalyx at crons/sdsc/datauser.crontab. The job scripts in ~/Documents/scripts are
+# symlinks to ~/Documents/PYTHON/iblalyx/crons, so that clone must contain the SDSC versions.
+#
+# Install with:  crontab /home/datauser/Documents/scripts/datauser.crontab
+# NB: this replaces datauser's whole crontab, so it includes the existing aws_sync job.
+#
+# Secrets stay out of git: process_logs.sh reads the ipinfo token from ~/.ipinfo_token (mode 600).
+# All times are UTC, as they were on mbox. CRON_TZ is honoured by cronie; Debian cron ignores it
+# and uses the system time zone (Etc/UTC on SDSC).
+SHELL=/bin/bash
+PATH=/usr/local/bin:/usr/bin:/bin
+CRON_TZ=UTC
+
+# m h  dom mon dow   command
+
+# every 2 hours, sync new and modified datasets to AWS
+0 */2 * * * /bin/bash /home/datauser/Documents/scripts/aws_sync_cron.sh
+
+# every day at 14:00, process S3 logs for this month
+0 14 * * * /bin/bash /home/datauser/Documents/scripts/process_logs.sh this_month
+
+# on the 3rd and 4th of the month at 09:00, consolidate the S3 logs for last month
+0 9 3,4 * * /bin/bash /home/datauser/Documents/scripts/process_logs.sh last_month
+
+# every day at 16:00, register channels datasets for newly resolved insertions
+0 16 * * * /bin/bash /home/datauser/Documents/scripts/upload_resolved_channels.sh
+
+# every day at 18:00, sync datasets from the AWS patcher to flatiron
+0 18 * * * /bin/bash /home/datauser/Documents/scripts/sync_patcher.sh
+
+# Mondays and Thursdays at 04:00, create the subject trials aggregates for new subjects
+0 4 * * 1,4 /bin/bash /home/datauser/Documents/scripts/create_subject_trials_sdsc.sh && curl -fsS -m 10 --retry 5 -o /dev/null https://hc-ping.com/2037d23f-be70-4dfa-93d7-d186f40cc7c0
